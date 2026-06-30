@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>Ragdoll Archer - Respawn & AI Enemy</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background: #141923;
+            color: #fff;
+            font-family: 'Malgun Gothic', sans-serif;
+            overflow: hidden;
+            user-select: none;
+        }
+        #ui {
+            position: absolute;
+            top: 15px;
+            left: 15px;
+            z-index: 10;
+            background: rgba(20, 25, 35, 0.85);
+            padding: 15px;
+            border-radius: 12px;
+            border: 1px solid #3f4756;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+        }
+        .btn-container {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 5px;
+            margin-top: 8px;
+        }
+        .btn {
+            background: #2c3444;
+            color: #ccc;
+            border: 1px solid #4f5b73;
+            padding: 8px;
+            cursor: pointer;
+            border-radius: 6px;
+            font-size: 12px;
+            transition: all 0.2s;
+        }
+        .btn.active {
+            background: #ff4757;
+            color: #fff;
+            border-color: #ff6b81;
+            box-shadow: 0 0 8px rgba(255, 71, 87, 0.6);
+        }
+        .status {
+            margin-top: 10px;
+            font-size: 14px;
+            font-weight: bold;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+</head>
+<body>
+
+    <div id="ui">
+        <strong style="color: #ff4757;">🏹 RAGDOLL ARCHER ADVANCED</strong>
+        <div class="btn-container">
+            <button class="btn active" onclick="selectWeapon('Normal', 0)">1. 일반</button>
+            <button class="btn" onclick="selectWeapon('Explosive', 1)">2. 폭발</button>
+            <button class="btn" onclick="selectWeapon('Poison', 2)">3. 독</button>
+            <button class="btn" onclick="selectWeapon('Electric', 3)">4. 전기</button>
+            <button class="btn" onclick="selectWeapon('Fire', 4)">5. 불</button>
+            <button class="btn" onclick="selectWeapon('Blade', 5)">6. 관통</button>
+        </div>
+        <div class="status">
+            내 HP: <span id="player-hp" style="color:#2ed573;">100</span> | 
+            처치 수: <span id="kill-count" style="color:#eccc68;">0</span>
+        </div>
+    </div>
+
+    <script>
+        const { Engine, Render, Runner, Bodies, Composite, Constraint, Vector, Body } = Matter;
+
+        const engine = Engine.create();
+        const world = engine.world;
+        engine.gravity.y = 1.2;
+
+        const width = window.innerWidth;
+        const height = window.innerHeight;
+
+        const render = Render.create({
+            element: document.body,
+            engine: engine,
+            options: { width: width, height: height, wireframes: false, background: '#1e272e' }
+        });
+
+        Render.run(render);
+        const runner = Runner.create();
+        Runner.run(runner, engine);
+
+        // 바닥
+        const ground = Bodies.rectangle(width/2, height - 20, width, 40, { isStatic: true, render: { fillStyle: '#2f3640' } });
+        Composite.add(world, ground);
+
+        // --- 글로벌 변수 ---
+        let playerParts = [];
+        let enemyParts = [];
+        let playerChest, enemyChest;
+        let killCount = 0;
+        let playerHp = 100;
+        let aiTimer = null;
+
+        const weapons = [
+            { name: 'Normal', color: '#ffffff', speedMultiplier: 0.18 },
+            { name: 'Explosive', color: '#ffa502', speedMultiplier: 0.18 },
+            { name: 'Poison', color: '#2ed573', speedMultiplier: 0.15 },
+            { name: 'Electric', color: '#eccc68', speedMultiplier: 0.2 },
+            { name: 'Fire', color: '#ff4757', speedMultiplier: 0.18 },
+            { name: 'Blade', color: '#747d8c', speedMultiplier: 0.22 }
+        ];
+        let currentWeapon = weapons[0];
+
+        function selectWeapon(name, index) {
+            currentWeapon = weapons[index];
+            document.querySelectorAll('.btn').forEach((b, i) => b.classList.toggle('active', i === index));
+        }
+
+        window.addEventListener('keydown', (e) => {
+            if (e.key >= '1' && e.key <= '6') selectWeapon(weapons[e.key - 1].name, e.key - 1);
+        });
+
+        // --- 랙돌 생성 (축 고정 컨스트레인트 추가하여 옆으로 미끄러짐 방지) ---
+        function createRagdoll(x, y, isPlayer) {
+            const group = Body.nextGroup(true);
+            const mainColor = isPlayer ? '#2ed573' : '#ff4757';
+            const headColor = isPlayer ? '#ffeaa7' : '#ff7f50';
+            const renderOpt = { fillStyle: mainColor, strokeStyle: '#1e272e', lineWidth: 1 };
+
+            const head = Bodies.circle(x, y - 60, 15, { collisionFilter: { group: group }, render: { fillStyle: headColor }, label: isPlayer ? 'p_head' : 'e_head' });
+            const chest = Bodies.rectangle(x, y - 15, 26, 45, { collisionFilter: { group: group }, render: renderOpt, label: isPlayer ? 'p_body' : 'e_body' });
+            const leftArm = Bodies.rectangle(x - 20, y - 20, 12, 30, { collisionFilter: { group: group }, render: renderOpt });
+            const rightArm = Bodies.rectangle(x + 20, y - 20, 12, 30, { collisionFilter: { group: group }, render: renderOpt });
+            const leftLeg = Bodies.rectangle(x - 10, y + 25, 12, 35, { collisionFilter: { group: group }, render: renderOpt });
+            const rightLeg = Bodies.rectangle(x + 10, y + 25, 12, 35, { collisionFilter: { group: group }, render: renderOpt });
+
+            const neck = Constraint.create({ bodyA: head, pointB: { x: 0, y: -25 }, bodyB: chest, length: 2, stiffness: 0.8, render: { visible: false } });
+            const leftShoulder = Constraint.create({ bodyA: chest, pointA: { x: -13, y: -15 }, bodyB: leftArm, pointB: { x: 0, y: -12 }, length: 2, stiffness: 0.7 });
+            const rightShoulder = Constraint.create({ bodyA: chest, pointA: { x: 13, y: -15 }, bodyB: rightArm, pointB: { x: 0, y: -12 }, length: 2, stiffness: 0.7 });
+            const leftHip = Constraint.create({ bodyA: chest, pointA: { x: -8, y: 22 }, bodyB: leftLeg, pointB: { x: 0, y: -15 }, length: 2, stiffness: 0.7 });
+            const rightHip = Constraint.create({ bodyA: chest, pointA: { x: 8, y: 22 }, bodyB: rightLeg, pointB: { x: 0, y: -15 }, length: 2, stiffness: 0.7 });
+
+            // ★ 중요: 랙돌이 맵 밖이나 옆으로 무한히 밀려나지 않게 X축 중심 고정 장치 추가 (stiffness를 낮춰 흐느적거림은 유지)
+            const XLock = Constraint.create({
+                pointA: { x: x, y: y - 15 },
+                bodyB: chest,
+                length: 0,
+                stiffness: 0.05,
+                render: { visible: false }
+            });
+
+            const parts = [head, chest, leftArm, rightArm, leftLeg, rightLeg];
+            const constraints = [neck, leftShoulder, rightShoulder, leftHip, rightHip, XLock];
+
+            parts.forEach(b => {
+                b.isRagdoll = true;
+                b.isPlayerTeam = isPlayer;
+                b.hp = 100;
+                b.isDead = false;
+            });
+
+            Composite.add(world, [...parts, ...constraints]);
+
+            if (isPlayer) {
+                playerParts = parts;
+                playerChest = chest;
+            } else {
+                enemyParts = parts;
+                enemyChest = chest;
+                enemyChest.constraints = constraints; // 리스폰 시 제거하기 위함
+            }
+            return chest;
+        }
+
+        // --- 적 AI 반격 시스템 ---
+        function startEnemyAI() {
+            if (aiTimer) clearInterval(aiTimer);
+            
+            // 2.5초마다 플레이어를 향해 조준 및 발사
+            aiTimer = setInterval(() => {
+                if (!enemyChest || enemyChest.isDead || playerChest.isDead) return;
+
+                // 플레이어 위치 인지 후 발사 각도 및 힘 계산
+                const targetX = playerChest.position.x;
+                const targetY = playerChest.position.y - 30;
+                const sourceX = enemyChest.position.x - 30;
+                const sourceY = enemyChest.position.y - 10;
+
+                const dx = targetX - sourceX;
+                const dy = targetY - sourceY;
+                
+                // 대략적인 포물선 궤적 저격 계산 (약간의 오차 추가하여 AI처럼 보이게 함)
+                const angle = Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.1;
+                const launchSpeed = Math.sqrt(Math.abs(dx)) * 0.7 + (Math.random() * 2);
+
+                const enemyArrow = Bodies.rectangle(sourceX, sourceY, 45, 4, {
+                    render: { fillStyle: '#ff4757' },
+                    label: 'arrow',
+                    weaponType: 'Normal', // 적은 일반 화살 발사
+                    isEnemyArrow: true
+                });
+
+                Body.setAngle(enemyArrow, angle);
+                Body.setVelocity(enemyArrow, { x: Math.cos(angle) * launchSpeed, y: Math.sin(angle) * launchSpeed });
+                Composite.add(world, enemyArrow);
+
+            }, 2500);
+        }
+
+        // --- 적 리스폰 시스템 ---
+        function respawnEnemy() {
+            // 기존 적 몸뚱아리 월드에서 완전히 삭제
+            enemyParts.forEach(part => Composite.remove(world, part));
+            if (enemyChest && enemyChest.constraints) {
+                enemyChest.constraints.forEach(c => Composite.remove(world, c));
+            }
+
+            // 새로운 적 랜덤 X 좌표에 리스폰
+            setTimeout(() => {
+                const randomX = Math.random() * (width - 300) + 250;
+                createRagdoll(randomX, height - 150, false);
+                startEnemyAI();
+            }, 1000);
+        }
+
+        // 초기 배치
+        createRagdoll(150, height - 150, true);
+        createRagdoll(width - 200, height - 150, false);
+        startEnemyAI();
+
+        // --- 플레이어 드래그 조작 ---
+        let dragStart = null;
+        let currentMousePos = null;
+
+        window.addEventListener('mousedown', (e) => {
+            if (playerChest.isDead) return;
+            dragStart = { x: e.clientX, y: e.clientY };
+            currentMousePos = { x: e.clientX, y: e.clientY };
+        });
+
+        window.addEventListener('mousemove', (e) => {
+            if (dragStart) currentMousePos = { x: e.clientX, y: e.clientY };
+        });
+
+        window.addEventListener('mouseup', (e) => {
+            if (!dragStart) return;
+
+            const dragVec = Vector.sub(dragStart, currentMousePos);
+            const forceMagnitude = Vector.magnitude(dragVec);
+            
+            if (forceMagnitude > 10) {
+                const angle = Math.atan2(dragVec.y, dragVec.x);
+                const launchSpeed = forceMagnitude * currentWeapon.speedMultiplier;
+
+                const arrow = Bodies.rectangle(playerChest.position.x + 30, playerChest.position.y - 10, 45, 4, {
+                    render: { fillStyle: currentWeapon.color },
+                    label: 'arrow',
+                    weaponType: currentWeapon.name,
+                    isEnemyArrow: false
+                });
+
+                Body.setAngle(arrow, angle);
+                Body.setVelocity(arrow, { x: Math.cos(angle) * launchSpeed, y: Math.sin(angle) * launchSpeed });
+                Composite.add(world, arrow);
+            }
+
+            dragStart = null;
+            currentMousePos = null;
+        });
+
+        // --- 실시간 업데이트 & 궤적 렌더링 ---
+        Matter.Events.on(render, 'afterRender', () => {
+            const context = render.context;
+            
+            Composite.allBodies(world).forEach(body => {
+                if (body.label === 'arrow' && body.velocity.x !== 0) {
+                    const angle = Math.atan2(body.velocity.y, body.velocity.x);
+                    Body.setAngle(body, angle);
+                }
+            });
+
+            if (dragStart && currentMousePos) {
+                const dragVec = Vector.sub(dragStart, currentMousePos);
+                const forceMagnitude = Vector.magnitude(dragVec);
+                
+                if (forceMagnitude > 10) {
+                    const angle = Math.atan2(dragVec.y, dragVec.x);
+                    const launchSpeed = forceMagnitude * currentWeapon.speedMultiplier;
+                    
+                    let posX = playerChest.position.x + 30;
+                    let posY = playerChest.position.y - 10;
+                    let velX = Math.cos(angle) * launchSpeed;
+                    let velY = Math.sin(angle) * launchSpeed;
+
+                    context.beginPath();
+                    context.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+                    context.lineWidth = 3;
+                    context.setLineDash([5, 5]);
+                    context.moveTo(posX, posY);
+
+                    for (let i = 0; i < 30; i++) {
+                        velY += engine.gravity.y * 0.5;
+                        posX += velX * 0.5;
+                        posY += velY * 0.5;
+                        context.lineTo(posX, posY);
+                    }
+                    context.stroke();
+                    context.setLineDash([]);
+                }
+            }
+        });
+
+        // --- 충돌 판정 및 사망/리스폰 처리 ---
+        Matter.Events.on(engine, 'collisionStart', (event) => {
+            event.pairs.forEach(pair => {
+                let arrow = pair.bodyA.label === 'arrow' ? pair.bodyA : (pair.bodyB.label === 'arrow' ? pair.bodyB : null);
+                let target = arrow === pair.bodyA ? pair.bodyB : pair.bodyA;
+
+                if (arrow && target && target.label !== 'arrow' && target !== ground) {
+                    
+                    if (target.isRagdoll && !target.isDead) {
+                        // 플레이어 화살 -> 적 타격
+                        if (!arrow.isEnemyArrow && !target.isPlayerTeam) {
+                            target.hp -= target.label === 'e_head' ? 100 : 35;
+                            target.render.fillStyle = arrow.weaponType === 'Poison' ? '#2ed573' : '#ff4757';
+                            
+                            if (target.hp <= 0 && !enemyChest.isDead) {
+                                enemyChest.isDead = true;
+                                killCount++;
+                                document.getElementById('kill-count').innerText = killCount;
+                                respawnEnemy(); // 적 죽었으니 리스폰 함수 호출
+                            }
+                        }
+                        // 적 화살 -> 플레이어 타격
+                        else if (arrow.isEnemyArrow && target.isPlayerTeam) {
+                            playerHp -= target.label === 'p_head' ? 50 : 15;
+                            document.getElementById('player-hp').innerText = Math.max(0, playerHp);
+                            
+                            if (playerHp <= 0 && !playerChest.isDead) {
+                                playerChest.isDead = true;
+                                alert('게임 오버! 새로고침(F5)해서 다시 하셈.');
+                            }
+                        }
+                    }
+                    if (arrow.weaponType !== 'Blade') {
+                        setTimeout(() => Composite.remove(world, arrow), 5);
+                    }
+                }
+            });
+        });
+    </script>
+</body>
+</html>
